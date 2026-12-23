@@ -59,12 +59,5 @@ jobs:
       - name: Build
         run: yarn build
 
-      - id: publish
-        uses: JS-DevTools/npm-publish@v4
-        with:
-          token: ${{ secrets.NPM_TOKEN }}
-          dry-run: true
-
-      - if: steps.publish.outputs.type != 'none'
-        run: |
-          echo "Version changed: ${{ steps.publish.outputs.old-version }} => ${{ steps.publish.outputs.version }}"
+      - name: Check package contents
+        run: npm pack --dry-run
