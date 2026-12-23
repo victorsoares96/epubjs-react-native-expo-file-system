@@ -1,36 +1,83 @@
 name: Release & Publish
 
+# Runs when a version bump reaches master. Every step is skipped when there is
+# nothing to do, so re-running it is safe.
 on:
-  release:
-    types: [created]
+  push:
+    branches: [master]
+    paths:
+      - 'package.json'
+      - '.github/workflows/publish.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
   publish:
+    name: "Publish to npm"
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-
-    strategy:
-      matrix:
-        node-version: [22.x]
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Use Node.js ${{ matrix.node-version }}
+      # Trusted publishing needs npm 11.5.1 or newer, which ships with Node.js 24.
+      - name: Use Node.js 24.x
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: "24.x"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Check whether this version is on npm
+        id: version
+        run: |
+          package="$(node -p "const p = require('./package.json'); p.name + '@' + p.version")"
+          if [ -n "$(npm view "$package" version 2>/dev/null)" ]; then
+            echo "$package is already on npm."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "$package is not on npm yet."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install dependencies
+        if: steps.version.outputs.published == 'false'
         run: yarn --frozen-lockfile
 
       - name: Build
+        if: steps.version.outputs.published == 'false'
         run: yarn build
 
-      - id: publish
-        uses: JS-DevTools/npm-publish@v4
-        with:
-          token: ${{ secrets.NPM_TOKEN }}
+      - name: Publish
+        if: steps.version.outputs.published == 'false'
+        run: npm publish
 
-      - if: steps.publish.outputs.type != 'none'
+  release:
+    name: "Create GitHub release"
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create the release if it does not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Version changed: ${{ steps.publish.outputs.old-version }} => ${{ steps.publish.outputs.version }}"
+          tag="v$(jq -r .version package.json)"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists."
+          else
+            gh release create "$tag" --title "$tag" --target "$GITHUB_SHA" --generate-notes
+          fi
